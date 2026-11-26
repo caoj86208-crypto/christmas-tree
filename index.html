@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Merry Christmas · 圣诞快乐</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #0a0b12;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    .hint {
+      position: fixed;
+      right: 16px;
+      bottom: 12px;
+      color: rgba(255, 224, 130, 0.45);
+      font-size: 12px;
+      user-select: none;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div class="hint">点击画面或按 R 键重播</div>
+
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+
+    let width = 0;
+    let height = 0;
+    let centerX = 0;
+    let baseY = 0;
+    let topY = 0;
+    let maxRadius = 195;
+    const turns = 6.5;
+
+    const GOLD_BRIGHT = "#fff8d2";
+    const GOLD_MAIN = "#ffcc48";
+    const GOLD_DEEP = "#b97d19";
+    const GOLD_PALE = "#ffeaa7";
+    const GOLD_WARM = "#ffa937";
+    const WHITE_GLOW = "#fffce6";
+
+    const ORNAMENT_COLORS = [
+      "#ff4b4b",
+      "#4bc3ff",
+      "#5ff591",
+      "#ff6ed7",
+      "#ffd750",
+      "#ff9b41",
+    ];
+
+    let treeParticles = [];
+    let bokehDots = [];
+    let sparks = [];
+    let spiralTrail = [];
+
+    let phase = "climb"; // "climb" -> "top_burst" -> "twinkle"
+    let t = 0.0;
+    let tick = 0;
+    let burstTimer = 0;
+    let nextFireworkTimer = 0;
+
+    function spiralPos(prog) {
+      const p = Math.max(0.0, Math.min(1.0, prog));
+      const y = baseY - (baseY - topY) * p;
+      const radius = maxRadius * Math.pow(1.0 - p, 1.06) + 3;
+      const angle = p * turns * Math.PI * 2 - Math.PI / 2;
+      const x = centerX + Math.cos(angle) * radius;
+      const z = Math.sin(angle);
+      return { x, y, radius, z };
+    }
+
+    function buildTreeParticles(count = 2200) {
+      const items = [];
+      for (let i = 0; i < count; i++) {
+        const pt = 1.0 - Math.pow(Math.random(), 0.78);
+        const y = baseY - (baseY - topY) * pt + (Math.random() * 8 - 4);
+        const coneR = maxRadius * Math.pow(1.0 - pt, 1.06);
+
+        const rRatio = Math.sqrt(Math.random()) * (0.55 + Math.random() * 0.49);
+        const theta = Math.random() * Math.PI * 2;
+        const x = centerX + Math.cos(theta) * coneR * rRatio;
+        const depth = Math.sin(theta);
+
+        const isOrnament = Math.random() < 0.14;
+        let color, baseSize;
+        if (isOrnament) {
+          color = ORNAMENT_COLORS[Math.floor(Math.random() * ORNAMENT_COLORS.length)];
+          baseSize = 2.0 + Math.random() * 1.5;
+        } else {
+          const goldPool = [GOLD_BRIGHT, GOLD_MAIN, GOLD_PALE, GOLD_DEEP];
+          color = goldPool[Math.floor(Math.random() * goldPool.length)];
+          baseSize = 0.9 + Math.random() * 1.0;
+        }
+
+        items.push({
+          t: pt,
+          x,
+          y,
+          z: depth,
+          color,
+          size: baseSize,
+          isOrnament,
+          phase: Math.random() * Math.PI * 2,
+          lit: false,
+        });
+      }
+      items.sort((a, b) => a.t - b.t);
+      return items;
+    }
+
+    function initBokeh(count = 32) {
+      bokehDots = [];
+      for (let i = 0; i < count; i++) {
+        bokehDots.push({
+          x: 40 + Math.random() * Math.max(100, width - 80),
+          y: 40 + Math.random() * Math.max(100, height - 80),
+          r: 1.6 + Math.random() * 3.4,
+          vx: (Math.random() - 0.5) * 0.35,
+          vy: (Math.random() - 0.5) * 0.35,
+          phase: Math.random() * Math.PI * 2,
+        });
+      }
+    }
+
+    class Spark {
+      constructor(x, y, vx, vy, color, size, life, gravity, drag, trailLen) {
+        this.x = x;
+        this.y = y;
+        this.vx = vx;
+        this.vy = vy;
+        this.color = color;
+        this.size = size;
+        this.life = life;
+        this.maxLife = life;
+        this.gravity = gravity;
+        this.drag = drag;
+        this.trailLen = trailLen;
+        this.history = [{ x, y }];
+      }
+
+      update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.vy += this.gravity;
+        this.vx *= this.drag;
+        this.vy *= Math.min(0.996, this.drag + 0.006);
+        this.life -= 1;
+        if (this.trailLen > 0) {
+          this.history.push({ x: this.x, y: this.y });
+          if (this.history.length > this.trailLen) {
+            this.history.shift();
+          }
+        }
+        return this.life > 0;
+      }
+
+      draw() {
+        const ratio = Math.max(0, this.life / this.maxLife);
+        if (ratio <= 0.06) return;
+
+        ctx.save();
+        ctx.globalAlpha = ratio;
+        if (this.trailLen > 0 && this.history.length > 1) {
+          for (let i = 1; i < this.history.length; i++) {
+            const p1 = this.history[i - 1];
+            const p2 = this.history[i];
+            const segRatio = ratio * (i / this.history.length);
+            ctx.strokeStyle = segRatio > 0.42 ? this.color : GOLD_DEEP;
+            ctx.lineWidth = Math.max(0.8, this.size * segRatio * 0.85);
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+          }
+        }
+        const r = Math.max(0.9, this.size * (0.4 + 0.6 * ratio));
+        ctx.fillStyle = this.color;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    function spawnSizedFirework(cx, cy, scale = 1.0) {
+      const isMega = scale >= 1.55;
+      const count = Math.max(14, Math.min(130, Math.floor((isMega ? 52 : 34) * scale)));
+      const baseSpeed = (isMega ? 2.5 : 2.1) * scale;
+      const layers = isMega ? 2 : 1;
+      const palette = [GOLD_BRIGHT, GOLD_MAIN, GOLD_PALE, GOLD_WARM, WHITE_GLOW];
+
+      for (let layer = 0; layer < layers; layer++) {
+        const layerFactor = layer === 0 ? 1.0 : 0.58;
+        for (let i = 0; i < count; i++) {
+          const ang = (i / count) * Math.PI * 2 + (Math.random() * 0.28 - 0.14);
+          const spd = (0.32 + Math.random() * 0.98) * baseSpeed * layerFactor;
+          const col = palette[Math.floor(Math.random() * palette.length)];
+          const minLife = Math.floor((isMega ? 36 : 22) * (0.85 + 0.25 * scale));
+          const maxLife = Math.floor((isMega ? 72 : 44) * (0.85 + 0.30 * scale));
+          const life = minLife + Math.floor(Math.random() * (maxLife - minLife + 1));
+
+          sparks.push(
+            new Spark(
+              cx,
+              cy,
+              Math.cos(ang) * spd,
+              Math.sin(ang) * spd - (isMega ? 0.55 : 0.3) * scale,
+              col,
+              (1.1 + Math.random() * 1.4) * (0.8 + 0.32 * scale),
+              life,
+              isMega ? 0.028 : 0.045,
+              isMega ? 0.991 : 0.986,
+              isMega ? Math.min(12, Math.floor(6 + 3 * scale)) : Math.max(2, Math.floor(5 * scale))
+            )
+          );
+        }
+      }
+    }
+
+    function pickRandomFireworkSpot(includeMega = true) {
+      if (includeMega && Math.random() < 0.45) {
+        const zones = ["mega_left", "mega_right", "mega_high"];
+        const z = zones[Math.floor(Math.random() * zones.length)];
+        let x = centerX;
+        let y = topY - 40;
+        if (z === "mega_left") {
+          x = centerX - (130 + Math.random() * 180);
+          y = Math.max(80, topY - 90 + Math.random() * 110);
+        } else if (z === "mega_right") {
+          x = centerX + (130 + Math.random() * 180);
+          y = Math.max(80, topY - 90 + Math.random() * 110);
+        } else {
+          x = centerX + (Math.random() * 320 - 160);
+          y = Math.max(65, topY - 120 + Math.random() * 70);
+        }
+        return { x, y, scale: 1.65 + Math.random() * 0.7 };
+      }
+
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const x = centerX + side * (70 + Math.random() * 240);
+      const y = Math.max(70, topY - 100 + Math.random() * 200);
+      const scales = [0.5, 0.85, 1.25];
+      return { x, y, scale: scales[Math.floor(Math.random() * scales.length)] };
+    }
+
+    function drawDotSparkle(x, y, baseRadius = 4.6) {
+      const pulse = 0.82 + 0.28 * Math.sin(tick * 0.25);
+      const rOuter = Math.max(3, baseRadius * 1.45 * pulse);
+      const rInner = Math.max(2, baseRadius * pulse);
+
+      ctx.fillStyle = GOLD_WARM;
+      ctx.beginPath();
+      ctx.arc(x, y, rOuter, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = WHITE_GLOW;
+      ctx.beginPath();
+      ctx.arc(x, y, rInner, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function resetAnimation() {
+      phase = "climb";
+      t = 0.0;
+      burstTimer = 0;
+      nextFireworkTimer = 0;
+      spiralTrail = [];
+      sparks = [];
+      for (const p of treeParticles) {
+        p.lit = false;
+      }
+    }
+
+    function handleResize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      centerX = width * 0.5;
+      const treeHeight = Math.min(height * 0.54, 410);
+      baseY = height * 0.76;
+      topY = baseY - treeHeight;
+      maxRadius = Math.min(width * 0.22, treeHeight * 0.52, 205);
+
+      treeParticles = buildTreeParticles(2200);
+      initBokeh(32);
+      resetAnimation();
+    }
+
+    window.addEventListener("resize", handleResize);
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "r" || e.key === "R") {
+        resetAnimation();
+      }
+    });
+    canvas.addEventListener("click", () => {
+      if (phase === "twinkle") {
+        resetAnimation();
+      }
+    });
+
+    function frame() {
+      tick += 1;
+      ctx.fillStyle = "#0a0b12";
+      ctx.fillRect(0, 0, width, height);
+
+      // 1. 背景柔和散落小光斑
+      for (const b of bokehDots) {
+        b.x += b.vx;
+        b.y += b.vy;
+        b.phase += 0.025;
+        if (b.x < 15 || b.x > width - 15) b.vx *= -1;
+        if (b.y < 15 || b.y > height - 15) b.vy *= -1;
+        const pulse = 0.7 + 0.3 * Math.sin(b.phase);
+        const r = Math.max(1.2, b.r * pulse);
+
+        ctx.strokeStyle = GOLD_DEEP;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, r * 1.5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = GOLD_PALE;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, r * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 2. 阶段推进：从下至上螺旋 -> 巨型与大小烟花绽放 -> 持续闪烁与烟花
+      if (phase === "climb") {
+        t += 0.0065;
+        const currT = Math.min(1.0, t);
+        const head = spiralPos(currT);
+        spiralTrail.push({ x: head.x, y: head.y, t: currT });
+
+        for (let i = 0; i < 2; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 0.4 + Math.random() * 1.3;
+          sparks.push(
+            new Spark(
+              head.x,
+              head.y,
+              Math.cos(ang) * spd,
+              Math.sin(ang) * spd - 0.35,
+              Math.random() < 0.5 ? GOLD_BRIGHT : GOLD_MAIN,
+              1.0 + Math.random() * 0.9,
+              18 + Math.floor(Math.random() * 15),
+              0.03,
+              0.988,
+              0
+            )
+          );
+        }
+
+        for (const p of treeParticles) {
+          if (p.t <= currT) {
+            p.lit = true;
+          }
+        }
+
+        if (t >= 1.0) {
+          phase = "top_burst";
+          burstTimer = 0;
+          const topPt = spiralPos(1.0);
+          spawnSizedFirework(topPt.x - 180, topPt.y - 20, 2.1);
+          spawnSizedFirework(topPt.x + 185, topPt.y - 15, 1.95);
+          spawnSizedFirework(topPt.x, topPt.y - 70, 1.35);
+          nextFireworkTimer = 12;
+        }
+      } else if (phase === "top_burst") {
+        burstTimer += 1;
+        nextFireworkTimer -= 1;
+        if (nextFireworkTimer <= 0) {
+          const spot = pickRandomFireworkSpot(true);
+          spawnSizedFirework(spot.x, spot.y, spot.scale);
+          nextFireworkTimer = 11 + Math.floor(Math.random() * 12);
+        }
+        if (burstTimer >= 115) {
+          phase = "twinkle";
+        }
+      } else if (phase === "twinkle") {
+        nextFireworkTimer -= 1;
+        if (nextFireworkTimer <= 0) {
+          const spot = pickRandomFireworkSpot(true);
+          spawnSizedFirework(spot.x, spot.y, spot.scale);
+          nextFireworkTimer = 20 + Math.floor(Math.random() * 16);
+        }
+      }
+
+      // 3. 绘制已点亮的树身光点与彩色小灯
+      for (const p of treeParticles) {
+        if (!p.lit) continue;
+        p.phase += p.isOrnament ? 0.11 : 0.075;
+        const wave = Math.sin(p.phase);
+        if (wave < -0.55) continue;
+        const r = Math.max(0.9, p.size * (0.75 + 0.35 * Math.max(0, wave)));
+        ctx.fillStyle = !p.isOrnament && wave > 0.78 ? GOLD_BRIGHT : p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 4. 绘制螺旋光带轨迹
+      if (spiralTrail.length > 1) {
+        const n = spiralTrail.length;
+        for (let i = 1; i < n; i++) {
+          const p1 = spiralTrail[i - 1];
+          const p2 = spiralTrail[i];
+          const tailRatio = i / n;
+          const fade =
+            phase === "climb"
+              ? Math.pow(tailRatio, 1.4)
+              : 0.32 + 0.68 * Math.pow(tailRatio, 1.6);
+          if (fade < 0.15) continue;
+          ctx.strokeStyle = fade > 0.82 ? GOLD_BRIGHT : fade > 0.42 ? GOLD_MAIN : GOLD_DEEP;
+          ctx.lineWidth = Math.max(0.8, 2.5 * fade);
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+        }
+      }
+
+      // 5. 闪光处只画一个干净发光圆点
+      if (phase === "climb") {
+        const head = spiralPos(Math.min(1.0, t));
+        drawDotSparkle(head.x, head.y, 4.6);
+      } else {
+        const topPt = spiralPos(1.0);
+        drawDotSparkle(topPt.x, topPt.y, phase === "top_burst" ? 6.2 : 5.0);
+      }
+
+      // 6. 更新并绘制烟花火花
+      const alive = [];
+      for (const s of sparks) {
+        if (s.update()) {
+          s.draw();
+          alive.push(s);
+        }
+      }
+      sparks = alive;
+
+      // 7. 底部祝福文字
+      if (phase !== "climb") {
+        const ty = height * 0.82;
+        ctx.textAlign = "center";
+        ctx.fillStyle = GOLD_MAIN;
+        ctx.font = 'italic 42px "Brush Script MT", "Segoe Script", Georgia, serif';
+        ctx.fillText("Merry Christmas", centerX, ty);
+
+        ctx.fillStyle = GOLD_PALE;
+        ctx.font = 'bold 20px "Microsoft YaHei", "PingFang SC", sans-serif';
+        ctx.fillText("圣诞快乐", centerX, ty + 34);
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    handleResize();
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
